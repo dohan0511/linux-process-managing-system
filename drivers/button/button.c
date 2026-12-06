@@ -96,18 +96,18 @@ static int register_handler_gpio(irqreturn_t (*handler)(int, void *), char* hand
     }
 
     virq = of_irq_get(gpio_node, 0);
-    if (!virq) {
+    of_node_put(gpio_node);
+    if (virq <= 0) {
         pr_err("Failed to map GPIO Bank 0 irq\n");
-        return -EINVAL;
+        return virq ? virq : -EINVAL;
     } else {
         pr_info("Mapped GPIO Bank 0 irq %d\n", virq);
     }
 
-    ret = request_irq(virq, handler, 0, handler_name, dev);
+    ret = request_irq(virq, handler, IRQF_SHARED, handler_name, dev);
     if (ret) {
         pr_err("Error %d register IRQ %d\n", ret, virq);
-        irq_dispose_mapping(virq);
-        return -EINVAL;
+        return ret;
     }
 
     return virq;
@@ -115,6 +115,8 @@ static int register_handler_gpio(irqreturn_t (*handler)(int, void *), char* hand
 
 static int __init button_init(void)
 {
+    int ret;
+
     // Initialize the last_button_event to ensure the first button press is registered
     last_button_event = jiffies - msecs_to_jiffies(BUTTON_DEBOUNCE_MS);
 
@@ -130,26 +132,46 @@ static int __init button_init(void)
     dev = device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
     pr_info("Device created on /dev/%s\n", DEVICE_NAME);
 
-    gpio_virq = register_handler_gpio(button_irq_handler, "button_irq");
-    if (gpio_virq < 0) {
-        pr_err("Module cannot be initialized\n");
-        device_destroy(cls, MKDEV(major, 0));
-        class_destroy(cls);
-        unregister_chrdev(major, DEVICE_NAME);
-        return -EINVAL;
-    }
-
     gpsel1 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x04, 4);
     gpfen0 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x58, 4);
     gpeds0 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x40, 4);
+    if (!gpsel1 || !gpfen0 || !gpeds0) {
+        pr_err("Failed to map GPIO registers\n");
+        ret = -ENOMEM;
+        goto err_gpio;
+    }
 
     *gpsel1 = (*gpsel1) & ~(0x7 << 27);
-    *gpfen0 |= (0x1 << 19);
     *gpeds0 = 0x1 << 19;
 
     sema_init(&my_semaphore, 0);
 
+    gpio_virq = register_handler_gpio(button_irq_handler, "button_irq");
+    if (gpio_virq < 0) {
+        pr_err("Module cannot be initialized\n");
+        ret = gpio_virq;
+        goto err_gpio;
+    }
+
+    *gpfen0 |= (0x1 << 19);
+
     return 0;
+
+err_gpio:
+    if (gpfen0)
+        *gpfen0 &= ~(0x1 << 19);
+    if (gpeds0) {
+        *gpeds0 = 0x1 << 19;
+        iounmap(gpeds0);
+    }
+    if (gpfen0)
+        iounmap(gpfen0);
+    if (gpsel1)
+        iounmap(gpsel1);
+    device_destroy(cls, MKDEV(major, 0));
+    class_destroy(cls);
+    unregister_chrdev(major, DEVICE_NAME);
+    return ret;
 }
 
 static int button_open(struct inode *inode, struct file *file)
@@ -167,11 +189,12 @@ static int button_release(struct inode *inode, struct file *file)
 static void unregister_handler_gpio(int virq)
 {
     free_irq(virq, dev);
-    irq_dispose_mapping(virq);
 }
 
 static void __exit button_exit(void)
 {
+    *gpfen0 &= ~(0x1 << 19);
+    *gpeds0 = 0x1 << 19;
     unregister_handler_gpio(gpio_virq);
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
