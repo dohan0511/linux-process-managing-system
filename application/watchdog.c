@@ -11,62 +11,15 @@
 #include <fcntl.h>
 #include <stdarg.h>
 
-#define WORKER_COUNT 3    // 감시 대상 worker 프로세스 수
+#include "watchdog.h"
+#include "hardware.h"
+
 #define CHECK_INTERVAL 1  // 감시 주기(1초)
 #define RECOVERY_DELAY 3  // 자동 복구 대기 시간(3초)
 #define FAILURE_WINDOW 60 // 반복 장애 판단 범위(60초)
-#define MAX_FAILURES 3    // 자동 복구 제한 기준(3회)
 #define STARTUP_TIMEOUT 5 // 시작 시간 제한(5초)
 #define READY_SIGNAL 'R'  // worker 프로세스가 준비 완료를 알리는 신호
 #define WATCHDOG_LOG_PATH "../logs/watchdog.log"  // watchdog 로그 파일 경로
-// LCD1602 화면 규격
-#define LCD_COLS 16
-#define LCD_ROWS 2
-#define LCD_LINE_SIZE (LCD_COLS + 1)
-#define LCD_BUFFER_SIZE (LCD_COLS * LCD_ROWS + 2)
-
-// 프로세스 상태 정의
-typedef enum {
-    RUNNING,        // 정상 실행 중
-    FAILED,         // 장애 발생
-    RECOVERING,     // 복구 대기 또는 복구 진행 중
-    LOCKED          // 반복 장애로 인해 복구 제한 상태
-} WorkerState;
-
-// LCD 화면 표시 모드
-typedef enum {
-    STATUS_MODE,
-    LOG_MODE
-} DisplayMode;
-
-// 개별 프로세스 관리 구조체
-typedef struct {
-    const char *name;
-    const char *path;
-    pid_t pid;
-    WorkerState state;
-
-    int recovery_count;
-    time_t recovery_time;
-
-    // 반복 장애 관리
-    time_t failure_times[MAX_FAILURES];   // 최근 장애 발생 시각 저장
-    int failure_count;                    // 최근 60초 이내 장애 횟수 관리
-    int total_failure_count;              // 전체 누적 장애 횟수 관리
-
-    // 수동 복구 요청 여부
-    int manual_recovery;
-
-    // 프로세스 실행 성공 확인
-    int ready_fd;
-    time_t startup_deadline;
-
-    // 누적 복구 성공 횟수
-    int recovery_success_count;
-
-    // 최초 실행과 복구 실행 구분
-    int restart_pending;
-} Worker;
 
 // 감시 대상 프로세스 초기화
 static Worker workers[WORKER_COUNT] = {
@@ -95,12 +48,6 @@ static Worker workers[WORKER_COUNT] = {
 
 // watchdog 실행 상태
 static volatile sig_atomic_t running = 1;
-
-// 현재 선택된 worker 프로세스의 인덱스
-static int selected_worker = 0;
-
-// 현재 LCD 화면 표시 모드
-static DisplayMode display_mode = STATUS_MODE;
 
 // Watchdog 이벤트 로그 기록
 void watchdog_log(const char *format, ...)
@@ -651,49 +598,6 @@ void print_worker_status(void)
     printf("===================================\n\n");
 }
 
-// 다음 프로세스 선택
-void select_next_worker(void)
-{
-    selected_worker =
-        (selected_worker + 1) % WORKER_COUNT;
-
-    watchdog_log("[Watchdog] Selected worker: %s\n",
-           workers[selected_worker].name);
-}
-
-// 이전 프로세스 선택
-void select_previous_worker(void)
-{
-    selected_worker =
-        (selected_worker + WORKER_COUNT - 1) % WORKER_COUNT;
-
-    watchdog_log("[Watchdog] Selected worker: %s\n",
-           workers[selected_worker].name);
-}
-
-// 현재 선택된 프로세스의 수동 복구 요청
-void recover_selected_worker(void)
-{
-    request_manual_recovery(&workers[selected_worker]);
-}
-
-// LCD 화면 표시 모드 전환
-void toggle_display_mode(void)
-{
-    if (display_mode == STATUS_MODE)
-    {
-        display_mode = LOG_MODE;
-    }
-    else
-    {
-        display_mode = STATUS_MODE;
-    }
-
-    watchdog_log("[Watchdog] Display mode: %s\n",
-           display_mode == STATUS_MODE ?
-           "STATUS_MODE" : "LOG_MODE");
-}
-
 // 터미널 입력 처리
 void handle_user_input(void)
 {
@@ -745,15 +649,15 @@ void handle_user_input(void)
                     break;
 
                 case 'a':
-                    select_previous_worker();
+                    select_previous_worker(workers);
                     break;
 
                 case 'd':
-                    select_next_worker();
+                    select_next_worker(workers);
                     break;
 
                 case 'r':
-                    recover_selected_worker();
+                    recover_selected_worker(workers);
                     break;
 
                 case 'm':
