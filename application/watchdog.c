@@ -19,6 +19,11 @@
 #define STARTUP_TIMEOUT 5 // 시작 시간 제한(5초)
 #define READY_SIGNAL 'R'  // worker 프로세스가 준비 완료를 알리는 신호
 #define WATCHDOG_LOG_PATH "../logs/watchdog.log"  // watchdog 로그 파일 경로
+// LCD1602 화면 규격
+#define LCD_COLS 16
+#define LCD_ROWS 2
+#define LCD_LINE_SIZE (LCD_COLS + 1)
+#define LCD_BUFFER_SIZE (LCD_COLS * LCD_ROWS + 2)
 
 // 프로세스 상태 정의
 typedef enum {
@@ -27,6 +32,12 @@ typedef enum {
     RECOVERING,     // 복구 대기 또는 복구 진행 중
     LOCKED          // 반복 장애로 인해 복구 제한 상태
 } WorkerState;
+
+// LCD 화면 표시 모드
+typedef enum {
+    STATUS_MODE,
+    LOG_MODE
+} DisplayMode;
 
 // 개별 프로세스 관리 구조체
 typedef struct {
@@ -84,6 +95,12 @@ static Worker workers[WORKER_COUNT] = {
 
 // watchdog 실행 상태
 static volatile sig_atomic_t running = 1;
+
+// 현재 선택된 worker 프로세스의 인덱스
+static int selected_worker = 0;
+
+// 현재 LCD 화면 표시 모드
+static DisplayMode display_mode = STATUS_MODE;
 
 // Watchdog 이벤트 로그 기록
 void watchdog_log(const char *format, ...)
@@ -634,6 +651,49 @@ void print_worker_status(void)
     printf("===================================\n\n");
 }
 
+// 다음 프로세스 선택
+void select_next_worker(void)
+{
+    selected_worker =
+        (selected_worker + 1) % WORKER_COUNT;
+
+    watchdog_log("[Watchdog] Selected worker: %s\n",
+           workers[selected_worker].name);
+}
+
+// 이전 프로세스 선택
+void select_previous_worker(void)
+{
+    selected_worker =
+        (selected_worker + WORKER_COUNT - 1) % WORKER_COUNT;
+
+    watchdog_log("[Watchdog] Selected worker: %s\n",
+           workers[selected_worker].name);
+}
+
+// 현재 선택된 프로세스의 수동 복구 요청
+void recover_selected_worker(void)
+{
+    request_manual_recovery(&workers[selected_worker]);
+}
+
+// LCD 화면 표시 모드 전환
+void toggle_display_mode(void)
+{
+    if (display_mode == STATUS_MODE)
+    {
+        display_mode = LOG_MODE;
+    }
+    else
+    {
+        display_mode = STATUS_MODE;
+    }
+
+    watchdog_log("[Watchdog] Display mode: %s\n",
+           display_mode == STATUS_MODE ?
+           "STATUS_MODE" : "LOG_MODE");
+}
+
 // 터미널 입력 처리
 void handle_user_input(void)
 {
@@ -682,6 +742,22 @@ void handle_user_input(void)
 
                 case '3':
                     request_manual_recovery(&workers[2]);
+                    break;
+
+                case 'a':
+                    select_previous_worker();
+                    break;
+
+                case 'd':
+                    select_next_worker();
+                    break;
+
+                case 'r':
+                    recover_selected_worker();
+                    break;
+
+                case 'm':
+                    toggle_display_mode();
                     break;
 
                 case 's':
@@ -759,6 +835,10 @@ int main(void)
     printf("1 : Recover worker1\n");
     printf("2 : Recover worker2\n");
     printf("3 : Recover worker3\n");
+    printf("a : Select previous worker\n");
+    printf("d : Select next worker\n");
+    printf("r : Recover selected worker\n");
+    printf("m : Toggle display mode\n");
     printf("s : Show worker status\n");
     printf("q : Quit watchdog\n");
     printf("==============================\n\n");
