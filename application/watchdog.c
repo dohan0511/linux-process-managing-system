@@ -664,6 +664,10 @@ void handle_user_input(void)
                     toggle_display_mode();
                     break;
 
+                case 'v':
+                    print_virtual_lcd(workers);
+                    break;
+
                 case 's':
                     print_worker_status();
                     break;
@@ -735,6 +739,9 @@ int main(void)
 
     watchdog_log("[Watchdog] Started (PID: %d)\n", getpid());
 
+    // 하드웨어 장치 초기화
+    init_hardware();
+
     printf("\n========== Commands ==========\n");
     printf("1 : Recover worker1\n");
     printf("2 : Recover worker2\n");
@@ -743,6 +750,7 @@ int main(void)
     printf("d : Select next worker\n");
     printf("r : Recover selected worker\n");
     printf("m : Toggle display mode\n");
+    printf("v : Show virtual LCD\n");
     printf("s : Show worker status\n");
     printf("q : Quit watchdog\n");
     printf("==============================\n\n");
@@ -775,15 +783,39 @@ int main(void)
         if (running)
             handle_user_input();
 
+        // 하드웨어 입력 확인
+        if (running)
+            handle_hardware_input(workers);
+
         // 자동 및 수동 복구 실행
         for (i = 0; i < WORKER_COUNT && running; i++)
             recover_worker(&workers[i]);
+
+        // 하드웨어 출력 처리
+        if (running)
+        {
+            // 새로운 장애 발생 여부 확인
+            int new_failure = check_new_failure(workers);
+
+            // 가상 Buzzer 알림 출력
+            if (new_failure)
+            {
+                watchdog_log("[Virtual Buzzer] BEEP!\n");
+            }
+
+            // 실제 하드웨어 출력 처리
+            update_hardware_output(workers, new_failure);
+        }
 
         if (running)
             sleep(CHECK_INTERVAL);
     }
 
+    // 전체 worker 종료
     stop_all_workers();
+
+    // 하드웨어 장치 종료 및 자원 정리
+    close_hardware();
 
     watchdog_log("[Watchdog] Stopped\n");
 
