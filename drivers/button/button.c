@@ -38,6 +38,7 @@ static struct class *cls;
 #define BUTTON_DEBOUNCE_MS 20
 
 static int gpio_virq = -1;
+static int button_irq_cookie;
 static unsigned long last_button_event; // Timestamp of the last button event
 
 // GPIO 19
@@ -48,6 +49,7 @@ static volatile uint32_t *gpeds0;
 static struct semaphore my_semaphore;
 
 static struct file_operations button_fops = {
+    .owner = THIS_MODULE,
     .read = button_read,
     .open = button_open,
     .release = button_release,
@@ -55,9 +57,28 @@ static struct file_operations button_fops = {
 
 static ssize_t button_read(struct file *filp, char __user *buff, size_t len, loff_t *off)
 {
-    down_interruptible(&my_semaphore);
+    char button_value = '1';
 
-    return 0;
+    if (len == 0)
+        return 0;
+
+    // 비차단 모드에서는 버튼 입력이 없으면 즉시 반환
+    if (filp->f_flags & O_NONBLOCK) {
+        if (down_trylock(&my_semaphore))
+            return -EAGAIN;
+    } else {
+        // 차단 모드에서는 버튼 입력이 발생할 때까지 대기
+        if (down_interruptible(&my_semaphore))
+            return -ERESTARTSYS;
+    }
+
+    // 버튼 입력 데이터를 사용자 공간으로 전달
+    if (copy_to_user(buff, &button_value, 1)) {
+        up(&my_semaphore);
+        return -EFAULT;
+    }
+
+    return 1;
 }
 
 static irqreturn_t button_irq_handler(int irq, void *dev)
@@ -74,14 +95,13 @@ static irqreturn_t button_irq_handler(int irq, void *dev)
         last_button_event = jiffies;
         pr_info("button press detected\n");
 
-        if (!list_empty(&my_semaphore.wait_list)) {
-            up(&my_semaphore);
-        }
+        // 버튼 입력 이벤트 저장
+        up(&my_semaphore);
 
         return IRQ_HANDLED;
     }
 
-    return 0;
+    return IRQ_NONE;
 }
 
 static int register_handler_gpio(irqreturn_t (*handler)(int, void *), char* handler_name)
@@ -104,7 +124,8 @@ static int register_handler_gpio(irqreturn_t (*handler)(int, void *), char* hand
         pr_info("Mapped GPIO Bank 0 irq %d\n", virq);
     }
 
-    ret = request_irq(virq, handler, IRQF_SHARED, handler_name, dev);
+    ret = request_irq(virq, handler, IRQF_SHARED,
+                  handler_name, &button_irq_cookie);
     if (ret) {
         pr_err("Error %d register IRQ %d\n", ret, virq);
         return ret;
@@ -117,60 +138,93 @@ static int __init button_init(void)
 {
     int ret;
 
-    // Initialize the last_button_event to ensure the first button press is registered
-    last_button_event = jiffies - msecs_to_jiffies(BUTTON_DEBOUNCE_MS);
+    /* 버튼 이벤트 및 디바운싱 초기화 */
+    sema_init(&my_semaphore, 0);
 
-    major = register_chrdev(0, DEVICE_NAME, &button_fops);
-    if (major < 0) {
-        pr_info("Registering button device failed with %d\n", major);
-        return major;
-    }
+    last_button_event =
+        jiffies - msecs_to_jiffies(BUTTON_DEBOUNCE_MS);
 
-    pr_info("This device was assigned major number %d\n", major);
+    /* GPIO 메모리 매핑 */
+    gpsel1 = (uint32_t *)ioremap(GPIO_BASE_ADDR + 0x04, 4);
+    gpfen0 = (uint32_t *)ioremap(GPIO_BASE_ADDR + 0x58, 4);
+    gpeds0 = (uint32_t *)ioremap(GPIO_BASE_ADDR + 0x40, 4);
 
-    cls = class_create(DEVICE_NAME);
-    dev = device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
-    pr_info("Device created on /dev/%s\n", DEVICE_NAME);
-
-    gpsel1 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x04, 4);
-    gpfen0 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x58, 4);
-    gpeds0 = (uint32_t*) ioremap(GPIO_BASE_ADDR + 0x40, 4);
+    /* GPIO 메모리 매핑 실패 확인 */
     if (!gpsel1 || !gpfen0 || !gpeds0) {
         pr_err("Failed to map GPIO registers\n");
         ret = -ENOMEM;
-        goto err_gpio;
+        goto err_unmap;
     }
 
-    *gpsel1 = (*gpsel1) & ~(0x7 << 27);
-    *gpeds0 = 0x1 << 19;
+    /* GPIO 19 입력 모드 설정 */
+    *gpsel1 &= ~(7U << 27);
 
-    sema_init(&my_semaphore, 0);
+    /* 기존 하강 에지 감지 중지 및 이벤트 초기화 */
+    *gpfen0 &= ~(1U << 19);
+    *gpeds0 = (1U << 19);
 
-    gpio_virq = register_handler_gpio(button_irq_handler, "button_irq");
+    /* 공유 IRQ 등록 */
+    gpio_virq = register_handler_gpio(button_irq_handler,
+                                     "button_irq");
+
     if (gpio_virq < 0) {
         pr_err("Module cannot be initialized\n");
         ret = gpio_virq;
-        goto err_gpio;
+        goto err_unmap;
     }
 
-    *gpfen0 |= (0x1 << 19);
+    /* 문자 장치 등록 */
+    major = register_chrdev(0, DEVICE_NAME, &button_fops);
+    if (major < 0) {
+        ret = major;
+        goto err_irq;
+    }
+
+    /* 장치 클래스 생성 */
+    cls = class_create(DEVICE_NAME);
+    if (IS_ERR(cls)) {
+        ret = PTR_ERR(cls);
+        goto err_chrdev;
+    }
+
+    /* 장치 파일 생성 */
+    dev = device_create(cls, NULL, MKDEV(major, 0),
+                        NULL, DEVICE_NAME);
+
+    if (IS_ERR(dev)) {
+        ret = PTR_ERR(dev);
+        goto err_class;
+    }
+
+    /* 하강 에지 감지 활성화 */
+    *gpeds0 = (1U << 19);
+    *gpfen0 |= (1U << 19);
+
+    pr_info("button: registered (/dev/%s)\n", DEVICE_NAME);
 
     return 0;
 
-err_gpio:
-    if (gpfen0)
-        *gpfen0 &= ~(0x1 << 19);
-    if (gpeds0) {
-        *gpeds0 = 0x1 << 19;
+err_class:
+    class_destroy(cls);
+
+err_chrdev:
+    unregister_chrdev(major, DEVICE_NAME);
+
+err_irq:
+    *gpfen0 &= ~(1U << 19);
+    *gpeds0 = (1U << 19);
+    free_irq(gpio_virq, &button_irq_cookie);
+
+err_unmap:
+    if (gpeds0)
         iounmap(gpeds0);
-    }
+
     if (gpfen0)
         iounmap(gpfen0);
+
     if (gpsel1)
         iounmap(gpsel1);
-    device_destroy(cls, MKDEV(major, 0));
-    class_destroy(cls);
-    unregister_chrdev(major, DEVICE_NAME);
+
     return ret;
 }
 
@@ -188,24 +242,31 @@ static int button_release(struct inode *inode, struct file *file)
 
 static void unregister_handler_gpio(int virq)
 {
-    free_irq(virq, dev);
+    free_irq(virq, &button_irq_cookie);
 }
 
 static void __exit button_exit(void)
 {
-    *gpfen0 &= ~(0x1 << 19);
-    *gpeds0 = 0x1 << 19;
+    /* GPIO 인터럽트 발생 중지 */
+    *gpfen0 &= ~(1U << 19);
+    *gpeds0 = (1U << 19);
+
+    /* 공유 IRQ 해제 */
     unregister_handler_gpio(gpio_virq);
+
+    /* 장치 파일 및 문자 장치 등록 해제 */
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
     unregister_chrdev(major, DEVICE_NAME);
 
-    iounmap(gpsel1);
-    iounmap(gpfen0);
+    /* GPIO 메모리 매핑 해제 */
     iounmap(gpeds0);
+    iounmap(gpfen0);
+    iounmap(gpsel1);
 }
 
 module_init(button_init);
 module_exit(button_exit);
 
 MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Reset button input driver");

@@ -111,9 +111,15 @@ static ssize_t rotary_read(struct file *file, char __user *buffer,
 	if (length < 4)
 		return -EINVAL;
 
-	/* IRQ 핸들러가 이벤트를 넣을 때까지 대기하고, 대기가 중단되면 반환. */
-	if (down_interruptible(&event_semaphore))
-		return -ERESTARTSYS;
+	/* 비차단 모드에서는 이벤트가 없으면 즉시 반환. */
+	if (file->f_flags & O_NONBLOCK) {
+		if (down_trylock(&event_semaphore))
+			return -EAGAIN;
+	} else {
+		/* 차단 모드에서는 이벤트가 발생할 때까지 대기. */
+		if (down_interruptible(&event_semaphore))
+			return -ERESTARTSYS;
+	}
 
 	/* 공유 큐에서 이벤트 레코드 하나를 꺼냄. */
 	spin_lock_irqsave(&event_lock, flags);
@@ -355,3 +361,4 @@ static void __exit rotary_exit(void)
 module_init(rotary_init);
 module_exit(rotary_exit);
 MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Rotary encoder input driver");
