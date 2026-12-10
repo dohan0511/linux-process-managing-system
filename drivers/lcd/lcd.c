@@ -196,11 +196,11 @@ static int __init lcd_init(void)
     *gpfsel1 = (*gpfsel1 & ~(7U << 24)) | (1U << 24);
 
     /* Pins 22, 23, 24, 25, 27 */
+    *gpfsel2 = (*gpfsel2 & ~(7U << 6))  | (1U << 6);
+    *gpfsel2 = (*gpfsel2 & ~(7U << 9))  | (1U << 9);
     *gpfsel2 = (*gpfsel2 & ~(7U << 12)) | (1U << 12);
     *gpfsel2 = (*gpfsel2 & ~(7U << 15)) | (1U << 15);
-    *gpfsel2 = (*gpfsel2 & ~(7U << 18)) | (1U << 18);
     *gpfsel2 = (*gpfsel2 & ~(7U << 21)) | (1U << 21);
-    *gpfsel2 = (*gpfsel2 & ~(7U << 27)) | (1U << 27);
 
     *gpclr0 = (1U << LCD_RS) | (1U << LCD_E) |
               (1U << LCD_D4) | (1U << LCD_D5) |
