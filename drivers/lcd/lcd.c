@@ -176,26 +176,26 @@ static const struct file_operations lcd_fops = {
 
 static int __init lcd_init(void)
 {
-    major = register_chrdev(0, DEVICE_NAME, &lcd_fops);
-    if (major < 0)
-        return major;
+    int ret;
+    struct device *dev;
 
-    cls = class_create(DEVICE_NAME);
-    if (IS_ERR(cls)) {
-        unregister_chrdev(major, DEVICE_NAME);
-        return PTR_ERR(cls);
-    }
-
-    device_create(cls, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
-
+    /* GPIO 메모리 매핑 */
     gpfsel1 = ioremap(GPIO_BASE_ADDR | 0x04, 4);
     gpfsel2 = ioremap(GPIO_BASE_ADDR | 0x08, 4);
     gpset0  = ioremap(GPIO_BASE_ADDR | 0x1C, 4);
     gpclr0  = ioremap(GPIO_BASE_ADDR | 0x28, 4);
 
+    /* GPIO 메모리 매핑 실패 확인 */
+    if (!gpfsel1 || !gpfsel2 || !gpset0 || !gpclr0) {
+        pr_err("lcd1602: GPIO mapping failed\n");
+        ret = -ENOMEM;
+        goto err_unmap;
+    }
+
     /* Pin 18 -> FSEL18 (GPFSEL1 bits 26-24) */
     *gpfsel1 = (*gpfsel1 & ~(7U << 24)) | (1U << 24);
-    /* Pins 22, 23, 24, 25, 27 -> FSEL22(14-12), FSEL23(17-15), FSEL24(20-18), FSEL25(23-21), FSEL27(29-27) */
+
+    /* Pins 22, 23, 24, 25, 27 */
     *gpfsel2 = (*gpfsel2 & ~(7U << 12)) | (1U << 12);
     *gpfsel2 = (*gpfsel2 & ~(7U << 15)) | (1U << 15);
     *gpfsel2 = (*gpfsel2 & ~(7U << 18)) | (1U << 18);
@@ -203,28 +203,85 @@ static int __init lcd_init(void)
     *gpfsel2 = (*gpfsel2 & ~(7U << 27)) | (1U << 27);
 
     *gpclr0 = (1U << LCD_RS) | (1U << LCD_E) |
-              (1U << LCD_D4) | (1U << LCD_D5) | (1U << LCD_D6) | (1U << LCD_D7);
+              (1U << LCD_D4) | (1U << LCD_D5) |
+              (1U << LCD_D6) | (1U << LCD_D7);
 
+    /* LCD 하드웨어 초기화 */
     lcd_hw_init();
+
+    /* 문자 장치 등록 */
+    major = register_chrdev(0, DEVICE_NAME, &lcd_fops);
+    if (major < 0) {
+        ret = major;
+        goto err_hw;
+    }
+
+    /* 장치 클래스 생성 */
+    cls = class_create(DEVICE_NAME);
+    if (IS_ERR(cls)) {
+        ret = PTR_ERR(cls);
+        goto err_chrdev;
+    }
+
+    /* 장치 파일 생성 */
+    dev = device_create(cls, NULL, MKDEV(major, 0),
+                        NULL, DEVICE_NAME);
+    if (IS_ERR(dev)) {
+        ret = PTR_ERR(dev);
+        goto err_class;
+    }
+
     pr_info("lcd1602: registered (/dev/%s)\n", DEVICE_NAME);
     return 0;
+
+err_class:
+    class_destroy(cls);
+
+err_chrdev:
+    unregister_chrdev(major, DEVICE_NAME);
+
+err_hw:
+    /* LCD 초기화 이후 오류 발생 시 화면 초기화 */
+    send_cmd(0x01);
+    msleep(2);
+
+err_unmap:
+    /* 정상적으로 매핑된 자원만 해제 */
+    if (gpclr0)
+        iounmap(gpclr0);
+
+    if (gpset0)
+        iounmap(gpset0);
+
+    if (gpfsel2)
+        iounmap(gpfsel2);
+
+    if (gpfsel1)
+        iounmap(gpfsel1);
+
+    return ret;
 }
 
 static void __exit lcd_exit(void)
 {
-    send_cmd(0x01);
-    msleep(2);
-
-    iounmap(gpfsel1);
-    iounmap(gpfsel2);
-    iounmap(gpset0);
-    iounmap(gpclr0);
-
+    /* 장치 파일 및 문자 장치 등록 해제 */
     device_destroy(cls, MKDEV(major, 0));
     class_destroy(cls);
     unregister_chrdev(major, DEVICE_NAME);
+
+    /* LCD 화면 초기화 */
+    send_cmd(0x01);
+    msleep(2);
+
+    /* GPIO 메모리 매핑 해제 */
+    iounmap(gpclr0);
+    iounmap(gpset0);
+    iounmap(gpfsel2);
+    iounmap(gpfsel1);
 }
 
 module_init(lcd_init);
 module_exit(lcd_exit);
+
 MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("LCD1602 output driver");
