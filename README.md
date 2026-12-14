@@ -131,21 +131,21 @@ sudo kill -9 $(pgrep -x worker1)
 
 GPIO 번호는 BCM 번호를 기준으로 한다.
 
-| 부품 | 연결 단자 | BCM GPIO | 물리 핀 |
-| :--- | :---: | :---: | :---: |
-| Rotary | CLK | 5 | 29 |
-| Rotary | DT | 6 | 31 |
-| Rotary | SW | 13 | 33 |
-| RESET Button | 입력 | 19 | 35 |
-| LCD1602 | RS | 27 | 13 |
-| LCD1602 | E | 22 | 15 |
-| LCD1602 | D4 | 25 | 22 |
-| LCD1602 | D5 | 24 | 18 |
-| LCD1602 | D6 | 23 | 16 |
-| LCD1602 | D7 | 18 | 12 |
-| Red LED | 출력 | 20 | 38 |
-| Green LED | 출력 | 21 | 40 |
-| Buzzer | 제어 | 26 | 37 |
+| 부품 | 연결 단자 | GPIO 번호 |
+| :--- | :---: | :---: |
+| Rotary | CLK | 5 |
+| Rotary | DT | 6 |
+| Rotary | SW | 13 |
+| RESET Button | 입력 | 19 |
+| LCD1602 | RS | 27 |
+| LCD1602 | E | 22 |
+| LCD1602 | D4 | 25 |
+| LCD1602 | D5 | 24 |
+| LCD1602 | D6 | 23 |
+| LCD1602 | D7 | 18 |
+| Red LED | 출력 | 20 |
+| Green LED | 출력 | 21 |
+| Buzzer | 제어 | 26 |
 
 - LCD: 4비트 병렬 통신 방식
 - 가변저항: LCD 명암 조절
