@@ -382,7 +382,7 @@ char get_led_state(const Worker *workers)
     return LED_GREEN;
 }
 
-// 새로운 장애 발생 여부 확인
+// 새로운 장애 발생 여부 확인 -> 부저를 작동 판단
 int check_new_failure(const Worker *workers)
 {
     int new_failure = 0;
