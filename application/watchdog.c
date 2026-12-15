@@ -416,12 +416,12 @@ void check_worker(Worker *worker)
             schedule_recovery(worker);
 
     } else if (result < 0) {
-        if (errno == EINTR)
+        if (errno == EINTR)            // 시그널에 의해 시스템 호출이 중단된 경우이므로 다음 감시 주기에 다시 확인
             return;
 
         perror("waitpid failed");
 
-        if (errno == ECHILD) {
+        if (errno == ECHILD) {        // 해당 자식 프로세스를 확인할 수 없는 경우, 일반 장애 처리
             if (worker->state == RECOVERING)
                 handle_startup_failure(worker);
             else
